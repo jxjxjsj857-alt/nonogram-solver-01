@@ -702,6 +702,12 @@ class Solver {
     if (this.unknownCount <= 200) return this.dfs() === 1;
     if (this.W * this.H <= 2500) return this.dfsProbe(0) === 1;
     this.nodeProbeCap = 2500;
+    // Bound the search: at most 25,000 further line solves on a big puzzle.
+    // Cell search did not crack any practice 60-70 puzzle inside a much
+    // larger allowance, so a big allowance only buys wall time: the whole
+    // set ran 20.5 s at the full budget on this machine, and the server's
+    // sandbox can be slower, while a run past the 60 s wall earns nothing.
+    this.totalCap = Math.min(this.totalCap, this.work + 25000);
     return this.dfsProbe(0) === 1;
   }
 
