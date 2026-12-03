@@ -7,6 +7,13 @@
 //      that contradicts is ruled out, and cells both trials agree on are kept.
 //   3. Depth-first search: branch on the most confident cell of the line with
 //      the fewest unknowns, trying the placement-majority value first.
+//   4. Big puzzles (over 2500 cells) get the same probing search once line
+//      solving + probing stall, instead of being left as-is: each DFS node
+//      runs a tighter probe (2500 line solves) so more nodes fit the budget.
+//   5. Fair-share budgets: the global work cap is divided over the puzzles
+//      still to come, so an early puzzle can no longer eat the budget and
+//      leave the last puzzle with ~0 work (measured on the practice set:
+//      the old first-come cap left the last big puzzle 1 line solve).
 // All search state is undone through a trail (cells only ever go from unknown
 // to a value, so undo is just resetting trailed cells). Every budget is counted
 // in line solves, never the wall clock, and there is no randomness, so two runs
@@ -76,6 +83,7 @@ class Solver {
     this.work = 0; // line solves spent
     this.probeCap = probeCap;
     this.totalCap = totalCap;
+    this.nodeProbeCap = 8000; // per-node probe allowance inside dfsProbe
     this.over = false;
 
     const maxL = Math.max(this.W, this.H);
@@ -565,7 +573,7 @@ class Solver {
       }
       // Bounded probe at this node (cap in work, tightest cells first).
       const savedProbeCap = this.probeCap;
-      this.probeCap = Math.min(this.totalCap, this.work + 8000);
+      this.probeCap = Math.min(this.totalCap, this.work + this.nodeProbeCap);
       const st2 = this.probe();
       this.probeCap = savedProbeCap;
       if (st2 === 'solved') return 1;
@@ -685,10 +693,16 @@ class Solver {
     // Depth-first search only pays off when probing nearly cracked the puzzle
     // (it leaves a handful of unknowns then). With thousands left, plain
     // cell-by-cell search is hopeless, so medium puzzles get the probing
-    // search instead and big ones are left as-is.
+    // search instead. Big puzzles used to be left as-is here; they now get
+    // the probing search too, on whatever of their fair share is left after
+    // probing (measured: probe stalls on the 60-70 puzzles with ~4000
+    // unknowns, and cell search does not crack them inside the budget either
+    // — but the search is the only move that can, and it costs nothing on
+    // puzzles the probe already solved).
     if (this.unknownCount <= 200) return this.dfs() === 1;
     if (this.W * this.H <= 2500) return this.dfsProbe(0) === 1;
-    return false;
+    this.nodeProbeCap = 2500;
+    return this.dfsProbe(0) === 1;
   }
 
   gridText() {
@@ -713,20 +727,24 @@ const OUTPUT = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 const ids = readdirSync(INPUT).sort();
 let totalWork = 0;
 const GLOBAL_WORK_CAP = 550000;
-for (const id of ids) {
+for (let n = 0; n < ids.length; n++) {
+  const id = ids[n];
   const puzzle = parsePuzzle(readFileSync(join(INPUT, id, 'puzzle.txt'), 'utf8'));
   const cells = puzzle.width * puzzle.height;
   // Budgets in line solves, scaled by puzzle size. The global cap is a hard
   // bound: a puzzle never gets more than what is left of it, so the whole set
   // stays inside the wall no matter how hard a fresh draw is.
+  // Fair share: the remaining cap is divided over the puzzles still to come,
+  // so an early puzzle cannot eat the budget and starve a later one.
   // Small/medium puzzles get a generous probe budget (they are the ones this
   // solver cracks) plus room for the probing search; big ones get enough
-  // probe to reach its fixpoint and nothing more.
+  // probe to reach its fixpoint plus a bounded search allowance.
   const remaining = GLOBAL_WORK_CAP - totalWork;
-  const probeCap = Math.min((cells <= 2500 ? 60 : 35) * cells, Math.max(remaining, 0));
+  const fairCap = Math.max(0, Math.floor(remaining / (ids.length - n)));
+  const probeCap = Math.min((cells <= 2500 ? 60 : 35) * cells, fairCap);
   const totalCap = Math.min(
-    probeCap + (cells <= 2500 ? 200000 : 0),
-    Math.max(remaining, 0),
+    probeCap + (cells <= 2500 ? 200000 : 60000),
+    fairCap,
   );
   const solver = new Solver(puzzle, probeCap, totalCap);
   solver.solve();
